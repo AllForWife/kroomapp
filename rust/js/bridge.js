@@ -103,9 +103,9 @@
       for (const { r } of await ask(['bili', 'yt'], 'key', k)) if (r && typeof r === 'object' && (!out || (r.wired && !out.wired))) out = r;
       return out;
     },
-    /** 🌙 the YouTube player's quality ('tiny' in the background, 'auto' back) → the level set, or null (no player) */
+    /** 🌙 the YouTube player's quality ('tiny' in the background, 'hd720' in front, 'auto' while it lags) → the level set, or null (no player) */
     setEmbedQuality: async (q) => {
-      q = String(q); if (!['tiny', 'small', 'medium', 'auto'].includes(q)) return null;
+      q = String(q); if (!['tiny', 'small', 'medium', 'hd720', 'auto'].includes(q)) return null;
       const got = await ask(['yt'], 'quality', q, null, (r) => r === q);
       return got.some((x) => x.r === q) ? q : null;
     },

@@ -63,6 +63,8 @@ const isApp = (u) => originOf(u) === ORIGIN;
 /** Google sign-in (popup or redirect mode) has to happen inside the app: its answer goes back to this window / this cookie jar */
 const isGoogleAuth = (u) => { try { const h = new URL(u).hostname; return h === 'accounts.google.com' || h === 'accounts.youtube.com' || h.endsWith('.google.com'); } catch { return false; } };
 const openOutside = (u) => { if (/^https?:\/\//i.test(u)) void shell.openExternal(u); };
+/** 🔐 YouTube 本站（登入流程的最後一站）：只有 Google 登入小視窗可以打開它（src/ui/ythint.ts 的「在 App 裡登入 YouTube」），主視窗照舊交給瀏覽器 */
+const isYouTube = (u) => { try { const h = new URL(u).hostname; return h === 'www.youtube.com' || h === 'm.youtube.com' || h === 'youtube.com'; } catch { return false; } };
 
 // Google refuses to sign in inside "embedded browsers" it recognises by the user agent: present the plain Chrome one (+ a marker the site can read)
 app.userAgentFallback = app.userAgentFallback.replace(/\s(Electron|kroom-desktop|K ?ROOM)\/\S+/gi, '') + ` KRoomDesktop/${app.getVersion()}` + (STEAM ? ` KRoomSteam/${app.getVersion()}` : '');
@@ -209,6 +211,9 @@ ipcMain.handle('vrui-input', (e, ev) => {
   else if (ev.type === 'wheel') wc.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY: -Math.max(-2000, Math.min(2000, Number(ev.dy) || 0)), canScroll: true });
   return true;
 });
+// 😀 表情追蹤「沒有攝影機權限」：問作業系統的相機開關（Windows／Mac 都有；'granted'｜'denied'｜'restricted'｜'not-determined'｜'unknown'），和一鍵打開那一頁設定
+ipcMain.handle('cam-status', (e) => { if (!fromSite(e)) return null; try { return process.platform === 'win32' || MAC ? systemPreferences.getMediaAccessStatus('camera') : 'unknown'; } catch { return 'unknown'; } });
+ipcMain.handle('cam-settings', (e) => { if (!fromSite(e)) return false; const u = MAC ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera' : process.platform === 'win32' ? 'ms-settings:privacy-webcam' : ''; if (!u) return false; shell.openExternal(u).catch(() => {}); return true; });
 ipcMain.handle('get-display', (e) => { if (!fromSite(e)) return null; const c = readJson(configFile()); return { unlockFps: !!c.unlockFps, betaUpdates: STEAM ? undefined : !!c.betaUpdates, version: app.getVersion() }; });
 // 🧪 App 測試版 (shown to admins only): this install also takes betas (GitHub pre-releases); turned on, it looks for one right away
 ipcMain.handle('set-beta', (e, on) => {
@@ -433,12 +438,12 @@ async function applyEmbedKey() {
   return out;
 }
 ipcMain.handle('embed-key', async (e, n) => { if (!fromSite(e)) return null; const k = Math.round(Number(n)); if (!(k >= -12 && k <= 12)) return null; embedKey = k; return applyEmbedKey(); });
-/* ---- 🌙 the YouTube player's quality: in the background nobody watches the TV — the page asks for 'tiny' (144p) and 'auto' when back
+/* ---- 🌙 the YouTube player's quality: in the background nobody watches the TV — the page asks for 'tiny' (144p); in front 'hd720' (held at 720p), or 'auto' while it lags
    (src/music/stage.ts applyBgQuality). Only inside YouTube's frame can it be set (its player's setPlaybackQualityRange; the page's own API call
    for it does nothing any more). ---- */
 const qualityJs = (q) => `(() => { const m = document.getElementById('movie_player'); if (!m || typeof m.setPlaybackQualityRange !== 'function') return null; m.setPlaybackQualityRange(${JSON.stringify(q)}, ${JSON.stringify(q)}); return ${JSON.stringify(q)}; })()`;
 ipcMain.handle('embed-quality', async (e, q) => {
-  if (!fromSite(e) || !win || !['tiny', 'small', 'medium', 'auto'].includes(q)) return null;
+  if (!fromSite(e) || !win || !['tiny', 'small', 'medium', 'hd720', 'auto'].includes(q)) return null;
   let out = null;
   for (const f of win.webContents.mainFrame.framesInSubtree) if (f !== win.webContents.mainFrame && isYt(f.url)) out = (await Promise.race([f.executeJavaScript(qualityJs(q)).catch(() => null), new Promise((res) => setTimeout(() => res(null), 1000))])) || out;
   return out;
@@ -505,6 +510,13 @@ ipcMain.handle('set-presence', (e, p) => { if (!fromMain(e) || !discord) return 
 ipcMain.handle('get-sites', (e) => (fromSite(e) && !STEAM ? { current: siteOf(ORIGIN) || 'custom', sites: SITES } : null));
 ipcMain.handle('set-site', (e, key) => { if (!fromSite(e) || STEAM || !SITES[key] || SITES[key] === ORIGIN) return false; switchSite(SITES[key]); return true; });
 function guard(wc) {
+  const popup = () => !!win && !win.isDestroyed() && wc !== win.webContents && wc.getType?.() === 'window';
+  // 🔐 YouTube 登入小視窗：Google 登入完會轉回 youtube.com（登入狀態寫進 App 的 Cookie，跟遊戲視窗同一個 session），落地之後自己關掉，遊戲那邊看到視窗關了就重試
+  wc.on('did-navigate', (_e, url) => {
+    if (!popup() || !isYouTube(url)) return;
+    let path = ''; try { path = new URL(url).pathname; } catch { /* bad url */ }
+    if (!path.startsWith('/signin')) setTimeout(() => { try { const w = BrowserWindow.fromWebContents(wc); if (w && !w.isDestroyed()) w.close(); } catch { /* gone */ } }, 1200);
+  });
   wc.setWindowOpenHandler(({ url }) => {
     if (isGoogleAuth(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: win || undefined } };
     if (isApp(url)) return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true } };
@@ -513,6 +525,7 @@ function guard(wc) {
   });
   wc.on('will-navigate', (e, url) => {
     if (isApp(url) || isGoogleAuth(url) || url.startsWith('file:')) return;
+    if (popup() && isYouTube(url)) return;   // (登入小視窗：讓它走到 youtube.com，did-navigate 再關)
     e.preventDefault(); openOutside(url);
   });
 }

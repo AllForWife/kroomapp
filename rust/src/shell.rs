@@ -25,6 +25,11 @@ pub fn site_of(origin: &str) -> Option<&'static str> {
 pub fn is_google_auth(u: &str) -> bool {
     Url::parse(u).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| h == "accounts.google.com" || h == "accounts.youtube.com" || h.ends_with(".google.com"))
 }
+/// 🔐 YouTube itself — the last stop of a YouTube sign-in (src/ui/ythint.ts 「在 App 裡登入 YouTube」): only a Google sign-in popup may show it, the main
+/// window still sends it to the normal browser
+pub fn is_youtube(u: &str) -> bool {
+    Url::parse(u).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| h == "www.youtube.com" || h == "m.youtube.com" || h == "youtube.com")
+}
 /// the app's own pages (the offline page)
 pub fn is_local(u: &str) -> bool {
     u.starts_with("tauri://localhost") || u.starts_with("http://tauri.localhost") || u.starts_with("https://tauri.localhost") || u == "about:blank"
@@ -157,7 +162,7 @@ pub fn create_window(h: &AppHandle, app: &Arc<App>, kept: &Value) -> tauri::Resu
         .initialization_script_for_all_frames(frames.clone())
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .disable_drag_drop_handler() // (the page's own HTML5 drag and drop works, as in Electron)
-        .on_navigation(nav_guard(h.clone(), app.clone()))
+        .on_navigation(nav_guard(h.clone(), app.clone(), false))
         .on_new_window(new_window(h.clone(), app.clone(), bridge, frames));
     if let Some((x, y)) = pos {
         b = b.position(x, y);
@@ -241,13 +246,13 @@ fn off_site(app: &App, u: &str) -> bool {
 
 /// Windows: an off-site page in the window opens in the normal browser instead (WebView2 asks only for the window's own page). A Mac's WebKit asks
 /// for every frame too and does not say which one: the players' frames must load, so this is done by the page's bridge (js/bridge.js) there.
-fn nav_guard(h: AppHandle, app: Arc<App>) -> impl Fn(&Url) -> bool + Send + 'static {
+fn nav_guard(h: AppHandle, app: Arc<App>, popup: bool) -> impl Fn(&Url) -> bool + Send + 'static {
     move |u: &Url| {
         if cfg!(target_os = "macos") {
             return true;
         }
         let s = u.as_str();
-        if app.is_app(s) || is_google_auth(s) || is_local(s) || s.starts_with("data:") {
+        if app.is_app(s) || is_google_auth(s) || is_local(s) || s.starts_with("data:") || (popup && is_youtube(s)) {
             return true;
         }
         open_outside(&h, s);
@@ -272,7 +277,7 @@ fn new_window(h: AppHandle, app: Arc<App>, bridge: String, frames: String) -> im
             .user_agent(&ua(&app))
             .initialization_script(bridge.clone())
             .initialization_script_for_all_frames(frames.clone())
-            .on_navigation(nav_guard(h.clone(), app.clone()))
+            .on_navigation(nav_guard(h.clone(), app.clone(), true))
             .on_new_window(new_window(h.clone(), app.clone(), bridge.clone(), frames.clone()))
             .on_document_title_changed(|w, t| {
                 let _ = w.set_title(&t);
@@ -281,8 +286,21 @@ fn new_window(h: AppHandle, app: Arc<App>, bridge: String, frames: String) -> im
         // normal browser and closes (Google sign-in may load in it)
         let a = app.clone();
         b = b.on_page_load(move |w, p| {
-            if cfg!(target_os = "macos") && off_site(&a, p.url().as_str()) {
-                open_outside(w.app_handle(), p.url().as_str());
+            let s = p.url().as_str();
+            // 🔐 a YouTube sign-in ends on youtube.com (its cookies are now in the app's jar, the game window's too): the popup closes by itself
+            // once it lands past /signin; the page sees it closed and plays the song again
+            if is_youtube(s) {
+                if matches!(p.event(), tauri::webview::PageLoadEvent::Finished) && !p.url().path().starts_with("/signin") {
+                    let w2 = w.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(1200));
+                        let _ = w2.close();
+                    });
+                }
+                return;
+            }
+            if cfg!(target_os = "macos") && off_site(&a, s) {
+                open_outside(w.app_handle(), s);
                 let _ = w.close();
             }
         });

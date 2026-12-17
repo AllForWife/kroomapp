@@ -52,6 +52,8 @@ const bridge = {
   /** 🧪 which app this is — { current: 'electron' | 'rust', engines } — and switching to the other one (its installer runs; the page shows it to admins only) */
   getEngine: () => ipcRenderer.invoke('get-engine'),
   setEngine: (which) => ipcRenderer.invoke('set-engine', String(which)),
+  /** 📷 表情追蹤沒有攝影機權限時：作業系統的相機開關（status）與一鍵打開那一頁設定（openSettings） */
+  camera: { status: () => ipcRenderer.invoke('cam-status'), openSettings: () => ipcRenderer.invoke('cam-settings') },
   /** 🪟 the window minimised / in front or not (main.js 'win-state'): the page draws less meanwhile, so its voice keeps the CPU it needs */
   onWindowState: (fn) => { if (typeof fn === 'function') ipcRenderer.on('win-state', (_e, st) => { try { fn({ min: !!st?.min, focus: !!st?.focus }); } catch { /* the page's problem */ } }); },
 };
