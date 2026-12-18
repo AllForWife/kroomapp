@@ -62,7 +62,9 @@ const originOf = (u) => { try { return new URL(u).origin; } catch { return ''; }
 const isApp = (u) => originOf(u) === ORIGIN;
 /** Google sign-in (popup or redirect mode) has to happen inside the app: its answer goes back to this window / this cookie jar */
 const isGoogleAuth = (u) => { try { const h = new URL(u).hostname; return h === 'accounts.google.com' || h === 'accounts.youtube.com' || h.endsWith('.google.com'); } catch { return false; } };
-const openOutside = (u) => { if (/^https?:\/\//i.test(u)) void shell.openExternal(u); };
+// steam://（活動頁的「用 Steam App 開啟」）也交給系統：只收商店／開網址這兩種，其他 steam:// 指令（安裝、執行遊戲…）一律不碰
+const STEAM_LINK = /^steam:\/\/(store\/\d{1,10}\/?|openurl\/https:\/\/store\.steampowered\.com\/[\w\/.?=&%-]*)$/i;
+const openOutside = (u) => { if (/^https?:\/\//i.test(u) || STEAM_LINK.test(u)) void shell.openExternal(u); };
 /** 🔐 YouTube 本站（登入流程的最後一站）：只有 Google 登入小視窗可以打開它（src/ui/ythint.ts 的「在 App 裡登入 YouTube」），主視窗照舊交給瀏覽器 */
 const isYouTube = (u) => { try { const h = new URL(u).hostname; return h === 'www.youtube.com' || h === 'm.youtube.com' || h === 'youtube.com'; } catch { return false; } };
 
