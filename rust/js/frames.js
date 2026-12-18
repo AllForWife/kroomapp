@@ -62,11 +62,14 @@
     media: (a, b) => (kind === 'bili' && ['time', 'seek', 'rate', 'pause', 'play'].includes(a) ? mediaOp(a, typeof b === 'number' ? b : null) : undefined),
     key: (a) => (kind !== 'twitch' && typeof a === 'number' ? key(a) : undefined),
     play: () => (kind === 'twitch' ? twitchKick() : undefined),
-    // 🌙 the YouTube player's quality (main.js qualityJs): 'tiny' in the background, 'hd720' in front, 'auto' while it lags
+    // 🌙 the YouTube player's quality (main.js qualityJs): 'tiny' in the background, 'hd720' / 'hd1080' (720p–1080p) in front, 'auto' while it lags
     quality: (a) => {
-      if (kind !== 'yt' || !['tiny', 'small', 'medium', 'hd720', 'auto'].includes(a)) return undefined;
+      if (kind !== 'yt' || !['tiny', 'small', 'medium', 'hd720', 'hd1080', 'auto'].includes(a)) return undefined;
       const m = document.getElementById('movie_player'); if (!m || typeof m.setPlaybackQualityRange !== 'function') return null;
-      m.setPlaybackQualityRange(a, a); return a;
+      if (a !== 'hd1080') { m.setPlaybackQualityRange(a, a); m.__kroomQ = a; return a; }
+      // 'hd1080' = 720p–1080p: pulled up to 1080p once per video (inside the range YouTube does not climb on its own), then the range opened
+      const k = a + ':' + ((m.getVideoData && m.getVideoData() || {}).video_id || ''); if (m.__kroomQ !== k) { m.setPlaybackQualityRange('hd1080', 'hd1080'); m.__kroomQ = k; }
+      m.setPlaybackQualityRange('hd720', 'hd1080'); return a;
     },
   };
   addEventListener('message', (e) => {

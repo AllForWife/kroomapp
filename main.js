@@ -438,12 +438,17 @@ async function applyEmbedKey() {
   return out;
 }
 ipcMain.handle('embed-key', async (e, n) => { if (!fromSite(e)) return null; const k = Math.round(Number(n)); if (!(k >= -12 && k <= 12)) return null; embedKey = k; return applyEmbedKey(); });
-/* ---- 🌙 the YouTube player's quality: in the background nobody watches the TV — the page asks for 'tiny' (144p); in front 'hd720' (held at 720p), or 'auto' while it lags
+/* ---- 🌙 the YouTube player's quality: in the background nobody watches the TV — the page asks for 'tiny' (144p); in front 'hd720' (held at 720p) or 'hd1080' (720p–1080p, when the window and the line allow), or 'auto' while it lags
    (src/music/stage.ts applyBgQuality). Only inside YouTube's frame can it be set (its player's setPlaybackQualityRange; the page's own API call
    for it does nothing any more). ---- */
-const qualityJs = (q) => `(() => { const m = document.getElementById('movie_player'); if (!m || typeof m.setPlaybackQualityRange !== 'function') return null; m.setPlaybackQualityRange(${JSON.stringify(q)}, ${JSON.stringify(q)}); return ${JSON.stringify(q)}; })()`;
+// 'hd1080' = 720p–1080p: pulled up to 1080p first (inside the range YouTube does not climb on its own — measured), then the range opened so it can
+// fall back to 720p on a slow line. Pulled up once per video (__kroomQ): asked again every 5 s, a 720p YouTube chose itself is left alone.
+const qualityJs = (q) => `(() => { const m = document.getElementById('movie_player'); if (!m || typeof m.setPlaybackQualityRange !== 'function') return null; const q = ${JSON.stringify(q)};
+  if (q !== 'hd1080') { m.setPlaybackQualityRange(q, q); m.__kroomQ = q; return q; }
+  const k = q + ':' + ((m.getVideoData && m.getVideoData() || {}).video_id || ''); if (m.__kroomQ !== k) { m.setPlaybackQualityRange('hd1080', 'hd1080'); m.__kroomQ = k; }
+  m.setPlaybackQualityRange('hd720', 'hd1080'); return q; })()`;
 ipcMain.handle('embed-quality', async (e, q) => {
-  if (!fromSite(e) || !win || !['tiny', 'small', 'medium', 'hd720', 'auto'].includes(q)) return null;
+  if (!fromSite(e) || !win || !['tiny', 'small', 'medium', 'hd720', 'hd1080', 'auto'].includes(q)) return null;
   let out = null;
   for (const f of win.webContents.mainFrame.framesInSubtree) if (f !== win.webContents.mainFrame && isYt(f.url)) out = (await Promise.race([f.executeJavaScript(qualityJs(q)).catch(() => null), new Promise((res) => setTimeout(() => res(null), 1000))])) || out;
   return out;

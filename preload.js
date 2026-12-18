@@ -40,7 +40,7 @@ const bridge = {
   embedMedia: (op, arg) => ipcRenderer.invoke('embed-media', String(op), Number(arg)),
   /** 🎼 升降 Key (semitones, −12…12) for the YouTube / Bilibili player → { semis, wired, shifting, latency (s), pending, error } or null (no player) */
   setEmbedKey: (n) => ipcRenderer.invoke('embed-key', Number(n)),
-  /** 🌙 the YouTube player's quality ('tiny' in the background, 'auto' back) → the level set, or null (no player) */
+  /** 🌙 the YouTube player's quality ('tiny' in the background, 'hd720' / 'hd1080' (720p–1080p) in front, 'auto' while it lags) → the level set, or null (no player) */
   setEmbedQuality: (q) => ipcRenderer.invoke('embed-quality', String(q)),
   /** ▶ Twitch stuck on its play button: the app presses it inside Twitch's frame (only when its video is really not playing) */
   embedPlay: () => ipcRenderer.invoke('embed-play'),
