@@ -216,6 +216,9 @@ ipcMain.handle('vrui-input', (e, ev) => {
 // 😀 表情追蹤「沒有攝影機權限」：問作業系統的相機開關（Windows／Mac 都有；'granted'｜'denied'｜'restricted'｜'not-determined'｜'unknown'），和一鍵打開那一頁設定
 ipcMain.handle('cam-status', (e) => { if (!fromSite(e)) return null; try { return process.platform === 'win32' || MAC ? systemPreferences.getMediaAccessStatus('camera') : 'unknown'; } catch { return 'unknown'; } });
 ipcMain.handle('cam-settings', (e) => { if (!fromSite(e)) return false; const u = MAC ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera' : process.platform === 'win32' ? 'ms-settings:privacy-webcam' : ''; if (!u) return false; shell.openExternal(u).catch(() => {}); return true; });
+// 🔎 點歌搜尋用玩家自己的網路（ytsearch.js）
+const ytSearch = require('./ytsearch').createYtSearch();
+ipcMain.handle('yt-search', (e, q) => (fromSite(e) ? ytSearch(q) : null));
 ipcMain.handle('get-display', (e) => { if (!fromSite(e)) return null; const c = readJson(configFile()); return { unlockFps: !!c.unlockFps, betaUpdates: STEAM ? undefined : !!c.betaUpdates, version: app.getVersion() }; });
 // 🧪 App 測試版 (shown to admins only): this install also takes betas (GitHub pre-releases); turned on, it looks for one right away
 ipcMain.handle('set-beta', (e, on) => {

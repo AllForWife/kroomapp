@@ -17,6 +17,7 @@ mod win;
 mod vmc;
 mod vr;
 mod facetrack;
+mod ytsearch;
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -28,7 +29,7 @@ use tauri::{Manager, RunEvent, WebviewWindow, WindowEvent};
 /// the app's own commands (build.rs lists the same ones; each is allowed to this run's site only, in setup)
 const COMMANDS: &[&str] = &[
     "login_with_browser", "get_display", "set_beta", "set_unlock_fps", "relaunch", "get_sites", "set_site", "set_awake", "set_presence",
-    "steam_ticket", "steam_id", "keep_room", "open_external", "js_result", "get_engine", "set_engine", "vmc_start", "vmc_stop", "facetrack_start", "facetrack_stop", "facetrack_available", "vr_get", "vr_set", "vr_enter", "vrui_start", "vrui_stop", "vrui_input",
+    "steam_ticket", "steam_id", "keep_room", "open_external", "js_result", "get_engine", "set_engine", "vmc_start", "vmc_stop", "facetrack_start", "facetrack_stop", "facetrack_available", "vr_get", "vr_set", "vr_enter", "vrui_start", "vrui_stop", "vrui_input", "yt_search",
 ];
 
 /// the Discord application 「K ROOM」 (its name is the 「正在玩」 line)
@@ -265,6 +266,7 @@ fn main() {
             cmds::vrui_start,
             cmds::vrui_stop,
             cmds::vrui_input,
+            cmds::yt_search,
         ]);
     #[cfg(target_os = "macos")]
     {

@@ -232,3 +232,12 @@ pub fn vrui_input(webview: Webview, app: S, h: AppHandle, ev: Value) -> bool {
 pub fn facetrack_available(webview: Webview, app: S, h: AppHandle) -> bool {
     from_main(&webview, &app) && h.get_webview_window("main").map(|w| crate::facetrack::available(&w)).unwrap_or(false)
 }
+
+/// 🔎 點歌搜尋用玩家自己的網路（src/ytsearch.rs）
+#[tauri::command]
+pub async fn yt_search(webview: Webview, app: S<'_>, q: String) -> Result<Value, ()> {
+    if !from_site(&webview, &app) {
+        return Ok(Value::Null);
+    }
+    Ok(crate::ytsearch::search(&q).await)
+}

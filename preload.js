@@ -44,6 +44,8 @@ const bridge = {
   setEmbedQuality: (q) => ipcRenderer.invoke('embed-quality', String(q)),
   /** ▶ Twitch stuck on its play button: the app presses it inside Twitch's frame (only when its video is really not playing) */
   embedPlay: () => ipcRenderer.invoke('embed-play'),
+  /** 🔎 YouTube 搜尋結果頁，用這台電腦的網路抓（ytsearch.js）→ { ok, html } 或 { ok:false, why }；頁面自己讀（src/music/app-search.ts） */
+  ytSearch: (q) => ipcRenderer.invoke('yt-search', String(q)),
   /** 🌙 a song is playing: the screen does not go to sleep (or the screensaver) meanwhile */
   setAwake: (on) => ipcRenderer.invoke('set-awake', !!on),
   /** 🎮 Discord 狀態 (src/ui/discord.ts): what to show, or null to clear; the app builds the activity and its links itself (main.js presenceActivity) */

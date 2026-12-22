@@ -1,7 +1,7 @@
 {
   "name": "kroom-desktop",
   "productName": "K ROOM",
-  "version": "1.0.18",
+  "version": "1.0.19-beta.1",
   "description": "K ROOM for Windows and macOS: the website in its own window, without the browser's autoplay gate and background throttling",
   "author": "K ROOM",
   "private": true,
@@ -56,6 +56,7 @@
       "steam-integration.js",
       "discord.js",
       "vmc.js",
+      "ytsearch.js",
       "package.json"
     ],
     "win": {

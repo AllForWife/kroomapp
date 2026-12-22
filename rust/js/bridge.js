@@ -114,6 +114,8 @@
     /** 🧪 which app this is — { current: 'rust' | 'electron', engines } — and switching to the other one (it is installed, then started) */
     getEngine: () => invoke('get_engine'),
     setEngine: async (e) => { await keep(); return invoke('set_engine', { engine: String(e) }); },
+    /** 🔎 YouTube 搜尋結果頁，用這台電腦的網路抓（src/ytsearch.rs；跟 Electron 版 preload.js 一樣的介面） */
+    ytSearch: (q) => invoke('yt_search', { q: String(q) }),
     setAwake: (on) => invoke('set_awake', { on: !!on }),
     setPresence: (p) => invoke('set_presence', { p: p && typeof p === 'object' ? JSON.parse(JSON.stringify(p)) : null }),
     /** 🪟 the window minimised / in front or not: the page draws less meanwhile */
