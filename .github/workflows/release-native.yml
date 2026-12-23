@@ -1,0 +1,191 @@
+# Checks, signs and publishes K ROOM for Windows and the Mac as one release. Both are uploaded before: the setup program and its asset packages
+# to the draft v<version>, the Mac app without a signature to the draft native-mac-v<version>, which is never published.
+#   branch native-check      everything except publishing
+#   branch native-publish    the same, then publishes the draft as the pre-release v<version in native/release.json>. Only for test versions X.Y.Z-rust.N
+#   branch native-production-check   everything except publishing, for a production version X.Y.Z
+#   branch native-production         the same, then publishes it as the normal, latest release: EVERY player gets it, also those with the Electron app
+# A version on a branch of the other kind is refused. A production release also needs an Electron release that knows the way to it, and a release.yml that
+# leaves it the latest one (native/release.mjs says what is missing), and a successful run on native-production-check for the same version from the same
+# source. A production version that was public once and was taken back is never published again: the next number.
+# windows and mac run side by side; publish needs both. If one fails, nothing is public: "Re-run failed jobs" does that one again and then publishes.
+# A run that broke after publishing can be repeated too: if the public release holds exactly its files, only the last checks are done again.
+# The tag v<version> is made right before publishing, on a commit of its own (older apps go by GitHub's list, and that by the day of the commit), with the
+# token of this run: such a tag starts no workflow. Never push it by hand —
+# release.yml (Electron) starts from v* tags; it stops when the tag is not its own version.
+name: release-native
+on:
+  push:
+    branches: [native-check, native-publish, native-production-check, native-production]
+permissions:
+  contents: write # (drafts are only shown to those who may write)
+  actions: read # (was a production version rehearsed, and was it public before?)
+concurrency:
+  group: release-native
+  queue: max # (a run that waits is not cancelled by the next one)
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Which version, and is it free
+        run: |
+          node native/release.mjs target > target.txt
+          cat target.txt; cat target.txt >> "$GITHUB_ENV"
+      - name: The setup program from the draft is the one named in the commit
+        run: |
+          mkdir -p out
+          node native/release.mjs take "$ID" KRoom-rust-Setup.exe out/KRoom-rust-Setup.exe
+          node native/release.mjs setup out/KRoom-rust-Setup.exe
+      # Every package, also the ones on older releases, is downloaded and unpacked: a player without one of them cannot enter a room
+      - name: The asset packages are the ones named in the commit
+        run: |
+          node native/release.mjs assets
+          node native/release.mjs objects
+      - name: Tauri's signer (the version pinned in rust/package-lock.json)
+        working-directory: rust
+        run: npm ci --ignore-scripts
+      - name: Sign
+        working-directory: rust
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: installed apps could not verify this update"; exit 1; }
+          npx --no-install tauri signer sign --app-version "$V" ../out/KRoom-rust-Setup.exe
+          npx --no-install tauri signer sign --app-version "$V" ../native/assets-manifest.json
+      # (latest.json names the Mac app, too: the last job writes it when that one is signed)
+      - name: Check the signatures as installed apps do, write the Windows half of latest.json, and assets.json
+        run: |
+          node native/release.mjs latest out/KRoom-rust-Setup.exe out/latest-windows.json
+          node native/release.mjs assets-json out/assets.json
+      # (only these three: anybody can download what a run keeps, and they say no more than the commit does. The setup program stays in the draft)
+      - name: Keep the signatures for the last job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signatures
+          path: |
+            out/KRoom-rust-Setup.exe.sig
+            out/latest-windows.json
+            out/assets.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+  mac:
+    uses: ./.github/workflows/sign-native-mac.yml
+    with:
+      mode: draft
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+  publish:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      # (asked again, like the files below: Apple may have taken hours, and a re-run can come days later)
+      - name: Which version, and is it still free
+        run: |
+          case "$GITHUB_REF_NAME" in native-publish|native-production) PUBLISH=1 ;; native-check|native-production-check) PUBLISH=0 ;; *) exit 1 ;; esac
+          if [ "$PUBLISH" = 1 ]; then node native/release.mjs target again > target.txt; else node native/release.mjs target > target.txt; fi
+          echo "PUBLISH=$PUBLISH" >> target.txt
+          cat target.txt; cat target.txt >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-signatures
+          path: out
+      - name: Both programs are the ones that were signed, and the packages are still there
+        if: env.DRAFT == '1'
+        env:
+          DMG: ${{ needs.mac.outputs.dmg }}
+          UPDATE: ${{ needs.mac.outputs.update }}
+          LIST: ${{ needs.mac.outputs.list }}
+        run: |
+          node native/release.mjs take "$ID" KRoom-rust-Setup.exe out/KRoom-rust-Setup.exe
+          node native/release.mjs setup out/KRoom-rust-Setup.exe
+          node native/release.mjs take "$FROM" KRoom-native-mac.dmg out/KRoom-native-mac.dmg "$DMG"
+          node native/release.mjs take "$FROM" KRoom-native-mac.app.tar.gz out/KRoom-native-mac.app.tar.gz "$UPDATE"
+          node native/release.mjs take "$FROM" latest-native-mac.json out/latest-native-mac.json "$LIST"
+          node native/release.mjs latest-both out/latest-windows.json out/KRoom-native-mac.app.tar.gz out/latest-native-mac.json out/latest.json
+          node native/release.mjs assets
+          node native/release.mjs objects
+      - name: It is public already, with exactly the files of this run
+        if: env.DRAFT == '0'
+        env:
+          DMG: ${{ needs.mac.outputs.dmg }}
+          UPDATE: ${{ needs.mac.outputs.update }}
+          LIST: ${{ needs.mac.outputs.list }}
+        run: |
+          node native/release.mjs take "$ID" KRoom-rust-Setup.exe out/KRoom-rust-Setup.exe
+          node native/release.mjs setup out/KRoom-rust-Setup.exe
+          node native/release.mjs take "$ID" KRoom-native-mac.dmg out/KRoom-native-mac.dmg "$DMG"
+          node native/release.mjs take "$ID" KRoom-native-mac.app.tar.gz out/KRoom-native-mac.app.tar.gz "$UPDATE"
+          node native/release.mjs take "$ID" latest-native-mac.json out/latest-native-mac.json "$LIST"
+          node native/release.mjs latest-both out/latest-windows.json out/KRoom-native-mac.app.tar.gz out/latest-native-mac.json out/latest.json
+          node native/release.mjs contents
+      # Older Electron apps look for their update files in the newest release, whichever it is: the files of the newest Electron release come along
+      - name: Electron's update files too
+        if: env.DRAFT == '1'
+        run: node native/release.mjs electron electron
+      # assets.json after the packages it names, the two lists last: installed apps look for those
+      - name: Into the draft
+        if: env.DRAFT == '1'
+        run: |
+          gh release upload "$TAG" out/KRoom-rust-Setup.exe.sig out/KRoom-native-mac.dmg out/KRoom-native-mac.app.tar.gz electron/* --clobber
+          gh release upload "$TAG" out/assets.json --clobber
+          gh release upload "$TAG" out/latest-native-mac.json out/latest.json --clobber
+          node native/release.mjs contents
+      # (which kind it is comes from the branch; "target" has compared that with the version. A production release takes over "latest".
+      # The name is never the draft's, "K ROOM v…": release.mjs neverOut() tells by it what has been public)
+      - name: Publish
+        if: env.PUBLISH == '1' && env.DRAFT == '1'
+        run: |
+          case "$GITHUB_REF_NAME:$V" in
+            native-production:*-*) exit 1 ;;
+            native-production:*) PRE=false; LATEST=true; NAME="K ROOM $V"; NOTES=native/notes-production.md ;;
+            native-publish:*-rust.*) PRE=true; LATEST=false; NAME="K ROOM $TAG（Rust 原生版測試）"; NOTES=native/notes.md ;;
+            *) exit 1 ;;
+          esac
+          # (stops here, with nothing public, when older apps would not find it)
+          SHA=$(node native/release.mjs tag)
+          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -F prerelease=$PRE -f make_latest=$LATEST -f target_commitish="$SHA" \
+            -f name="$NAME" -F body=@$NOTES --jq '.html_url' || { node native/release.mjs untag; exit 1; }
+      # Only a clear wrong answer that is still there after 5 minutes hides the release again (exit code 3); no answer from GitHub is only a warning
+      - name: Installed apps find it (or it is taken back)
+        if: env.PUBLISH == '1'
+        run: |
+          CODE=0; node native/release.mjs public out/latest.json out/assets.json out/latest-native-mac.json || CODE=$?
+          [ "$CODE" = 3 ] || exit "$CODE"
+          # (public since an earlier run: a newer version may be out by now, which can use its packages)
+          [ "$DRAFT" = 1 ] || { echo "::error::installed apps do not find it, but it was public before this run: look at it by hand"; exit 1; }
+          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=true --silent
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG" || true
+          echo "::error::installed apps would not have found it: the release is a draft again"; exit 1
+      # (last: until here a re-run needs it)
+      - name: The draft with the archive is not needed any more
+        if: env.PUBLISH == '1' && env.FROM != ''
+        run: gh api -X DELETE "repos/$GH_REPO/releases/$FROM" --silent || echo "::warning::the draft native-mac-$TAG could not be deleted. Never publish it"

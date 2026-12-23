@@ -1,0 +1,27 @@
+# A rehearsal for the Mac app alone: signs and notarizes, but nothing is added to any release.
+#   branch native-mac-check
+# There is no way to add a Mac app to a release that is public already: latest.json names Windows and the Mac together, and it would have to be
+# replaced while installed apps read it. A release comes out complete (release-native.yml), or it needs the next version.
+name: build-native-mac
+on:
+  push:
+    branches: [native-mac-check]
+permissions:
+  contents: write # (drafts are only shown to those who may write)
+concurrency:
+  # (a rehearsal writes to no release, so it does not wait for release-native.yml)
+  group: native-mac-check
+  queue: max # (a run that waits is not cancelled by the next one)
+jobs:
+  mac:
+    uses: ./.github/workflows/sign-native-mac.yml
+    with:
+      mode: check
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
