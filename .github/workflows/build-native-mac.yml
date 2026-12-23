@@ -1,0 +1,108 @@
+# Signs the Mac app, has Apple notarize it and packs KRoom-native-mac.dmg. The app itself is uploaded before, not signed, to the draft
+# native-mac-v<version>, which is never published; the commit names its sha256 (native/release-mac.json).
+#   branch native-mac-check      a rehearsal: everything, but nothing is added to any release
+#   branch native-mac-draft      the same, then the disk image and latest-native-mac.json go into the draft v<version>
+#   branch native-mac-publish    the same, but into the release v<version>, which release-native.yml has published before
+# The files have names of their own, and latest.json stays without a Mac: installed older Mac apps would take a "darwin-aarch64" entry or a
+# KRoom-rust-mac.* file and install it by themselves.
+name: build-native-mac
+on:
+  push:
+    branches: [native-mac-check, native-mac-draft, native-mac-publish]
+permissions:
+  contents: write
+concurrency:
+  # (after release-native.yml, never beside it: both write to the same release. A rehearsal writes to none, so nobody waits for it)
+  group: ${{ github.ref_name == 'native-mac-check' && 'native-mac-check' || 'release-native' }}
+  queue: max # (without it, this run would cancel a Windows release that is still waiting)
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      GH_REPO: ${{ github.repository }}
+      KEYCHAIN: ${{ github.workspace }}/../kroom-sign.keychain-db
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Which version, and where it goes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in native-mac-check) MODE=check ;; native-mac-draft) MODE=draft ;; native-mac-publish) MODE=publish ;; *) exit 1 ;; esac
+          node native/release.mjs mac-target "$MODE" > target.txt
+          cat target.txt; cat target.txt >> "$GITHUB_ENV"
+      - name: The app is the one named in the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out
+          gh api "repos/$GH_REPO/releases/assets/$ARCHIVE" -H 'Accept: application/octet-stream' > out/unsigned.zip
+          node native/mac.mjs unpack out/unsigned.zip out/app
+      # (without the project's keys: npm runs before they are needed)
+      - name: Tauri's signer (the version pinned in rust/package-lock.json)
+        working-directory: rust
+        run: npm ci --ignore-scripts
+      - name: The certificate
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: node native/mac.mjs keychain
+      - name: Sign the app
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node native/mac.mjs sign "out/app/K ROOM.app"
+      - name: Apple notarizes the app
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node native/mac.mjs notarize "out/app/K ROOM.app"
+      - name: The disk image
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          node native/mac.mjs dmg "out/app/K ROOM.app" out/KRoom-native-mac.dmg
+          node native/mac.mjs sign out/KRoom-native-mac.dmg
+      - name: The certificate goes away again
+        if: always()
+        run: node native/mac.mjs close
+      - name: Apple notarizes the disk image
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          node native/mac.mjs notarize out/KRoom-native-mac.dmg
+          node native/mac.mjs accepted "out/app/K ROOM.app" out/KRoom-native-mac.dmg
+      - name: Sign for updates
+        working-directory: rust
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
+          npx --no-install tauri signer sign --app-version "$V" ../out/KRoom-native-mac.dmg
+      - name: Check the signature as installed apps do, write latest-native-mac.json
+        run: node native/release.mjs latest-mac out/KRoom-native-mac.dmg out/latest-native-mac.json
+      # latest-native-mac.json last: installed apps look for that one
+      - name: Into the release
+        if: env.MODE == 'draft' || env.MODE == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node native/release.mjs mac-target "$MODE" > again.txt
+          cmp target.txt again.txt || { echo "::error::the release changed meanwhile: run it again"; exit 1; }
+          gh release upload "$TAG" out/KRoom-native-mac.dmg --clobber
+          gh release upload "$TAG" out/latest-native-mac.json --clobber
+          node native/release.mjs mac-there out/KRoom-native-mac.dmg out/latest-native-mac.json
+      - name: The archive without a signature is not needed any more
+        if: env.MODE == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/$GH_REPO/releases/$FROM" --silent
