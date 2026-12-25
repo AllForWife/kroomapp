@@ -1,0 +1,141 @@
+# Signs the Mac app, has Apple notarize it and packs KRoom-native-mac.dmg and KRoom-native-mac.app.tar.gz (what installed apps update from): the part
+# that release-native.yml and build-native-mac.yml share.
+# The app itself is uploaded before, not signed, to the draft native-mac-v<version>, which is never published; the commit names its sha256
+# (native/release-mac.json). The signed files wait in the same draft: files kept with a run could be downloaded by anybody before the release.
+# It is one app for Apple chips and Intel, macOS 12.0 or later: older Mac apps on all of these take the archive by themselves (latest.json).
+# No file may be called KRoom-rust-mac.*: the switch of Electron apps up to 1.0.18 takes what has that name for the older app.
+# (no "concurrency" here: it is part of the run that calls it, and would wait for that one)
+name: sign-native-mac
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: 'mac-target of native/release.mjs: check (a rehearsal, nothing is kept) or draft'
+        type: string
+        required: true
+    secrets:
+      CSC_LINK:
+        required: true
+      CSC_KEY_PASSWORD:
+        required: true
+      APPLE_ID:
+        required: true
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: true
+      APPLE_TEAM_ID:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+    outputs:
+      dmg:
+        description: sha256 of KRoom-native-mac.dmg
+        value: ${{ jobs.sign.outputs.dmg }}
+      update:
+        description: sha256 of KRoom-native-mac.app.tar.gz
+        value: ${{ jobs.sign.outputs.update }}
+      list:
+        description: sha256 of latest-native-mac.json
+        value: ${{ jobs.sign.outputs.list }}
+permissions:
+  contents: write # (drafts are only shown to those who may write)
+jobs:
+  sign:
+    runs-on: macos-15
+    timeout-minutes: 180
+    outputs:
+      dmg: ${{ steps.keep.outputs.dmg }}
+      update: ${{ steps.keep.outputs.update }}
+      list: ${{ steps.keep.outputs.list }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      KEYCHAIN: ${{ github.workspace }}/../kroom-sign.keychain-db
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Which version, and where it goes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.mode }}
+        run: |
+          node native/release.mjs mac-target "$WANTED" > target.txt
+          cat target.txt; cat target.txt >> "$GITHUB_ENV"
+      - name: The app is the one named in the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out
+          gh api "repos/$GH_REPO/releases/assets/$ARCHIVE" -H 'Accept: application/octet-stream' > out/unsigned.zip
+          node native/mac.mjs unpack out/unsigned.zip out/app
+      # (without the project's keys: npm runs before they are needed)
+      - name: Tauri's signer (the version pinned in rust/package-lock.json)
+        working-directory: rust
+        run: npm ci --ignore-scripts
+      - name: The certificate
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: node native/mac.mjs keychain
+      - name: Sign the app
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node native/mac.mjs sign "out/app/K ROOM.app"
+      - name: Apple notarizes the app
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node native/mac.mjs notarize "out/app/K ROOM.app"
+      # (now: the app has Apple's ticket in it)
+      - name: The archive for updates
+        run: node native/mac.mjs archive "out/app/K ROOM.app" out/KRoom-native-mac.app.tar.gz
+      - name: The disk image
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          node native/mac.mjs dmg "out/app/K ROOM.app" out/KRoom-native-mac.dmg
+          node native/mac.mjs sign out/KRoom-native-mac.dmg
+      - name: The certificate goes away again
+        if: always()
+        run: node native/mac.mjs close
+      - name: Apple notarizes the disk image
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          node native/mac.mjs notarize out/KRoom-native-mac.dmg
+      # (the archive is unpacked again, as an installed app does it: the same files, signature, ticket, both processors, macOS 12.0)
+      - name: A Mac would open all of them
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node native/mac.mjs accepted "out/app/K ROOM.app" out/KRoom-native-mac.dmg out/KRoom-native-mac.app.tar.gz
+      - name: Sign for updates
+        working-directory: rust
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
+          npx --no-install tauri signer sign --app-version "$V" ../out/KRoom-native-mac.dmg
+          npx --no-install tauri signer sign --app-version "$V" ../out/KRoom-native-mac.app.tar.gz
+      - name: Check the signatures as installed apps do, write latest-native-mac.json
+        run: node native/release.mjs latest-mac out/KRoom-native-mac.dmg out/KRoom-native-mac.app.tar.gz out/latest-native-mac.json
+      # (the job that takes them from there compares the sha256: they are the ones of this run)
+      - name: Into the draft that is never published
+        id: keep
+        if: env.MODE != 'check'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sum() { shasum -a 256 < "$1" | cut -c 1-64; }
+          # （上傳偶爾會逾時：同一批檔案再試兩次，--clobber 會蓋掉只傳了一半的）
+          up() { for i in 1 2 3; do gh release upload "$@" --clobber && return 0; sleep $((i * 20)); done; return 1; }
+          up "native-mac-$TAG" out/KRoom-native-mac.dmg out/KRoom-native-mac.app.tar.gz out/latest-native-mac.json
+          { echo "dmg=$(sum out/KRoom-native-mac.dmg)"; echo "update=$(sum out/KRoom-native-mac.app.tar.gz)"; echo "list=$(sum out/latest-native-mac.json)"; } >> "$GITHUB_OUTPUT"

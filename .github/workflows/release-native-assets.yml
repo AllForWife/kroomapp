@@ -1,0 +1,55 @@
+# Replaces the asset list (assets.json) of the published release named in native/assets-manifest.json; the program itself stays as it is.
+#   branch native-assets-check    checks and signs, changes nothing
+#   branch native-assets          the same, then replaces assets.json
+name: release-native-assets
+on:
+  push:
+    branches: [native-assets, native-assets-check]
+permissions:
+  contents: write
+concurrency:
+  group: release-native # (never beside release-native.yml: both hand out the next seq)
+  queue: max # (a run that waits is not cancelled by the next one)
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Which release
+        run: |
+          V=$(node -p 'JSON.parse(require("fs").readFileSync("native/assets-manifest.json", "utf8")).app'); TAG="v$V"
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rust\.[0-9]+)?$ ]] || { echo "::error::odd version $V"; exit 1; }
+          ID=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq 'select(.draft | not) | .id') || ID=
+          [ -n "$ID" ] || { echo "::error::$TAG is not published: its assets come with release-native.yml"; exit 1; }
+          { echo "V=$V"; echo "TAG=$TAG"; echo "ID=$ID"; echo "DRAFT=0"; } >> "$GITHUB_ENV"
+      - name: The list is newer than the one players have, and every package is there
+        run: |
+          node native/release.mjs assets
+          node native/release.mjs objects
+      - name: Tauri's signer (the version pinned in rust/package-lock.json)
+        working-directory: rust
+        run: npm ci --ignore-scripts
+      - name: Sign
+        working-directory: rust
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
+          npx --no-install tauri signer sign --app-version "$V" ../native/assets-manifest.json
+      - name: Check the signature as the program does, write assets.json
+        run: mkdir -p out && node native/release.mjs assets-json out/assets.json
+      - name: Replace assets.json
+        if: github.ref_name == 'native-assets'
+        run: node native/release.mjs replace out/assets.json
+      - name: Players find it
+        if: github.ref_name == 'native-assets'
+        run: node native/release.mjs public-assets out/assets.json
